@@ -44,6 +44,8 @@ You talk only to the **orchestrator** (`sam-task`). It does the investigation an
 
 > It never pushes unless you ask, never types credentials, and never invents API shapes.
 
+**Busy checkout?** If there is uncommitted work, or another live session is working in the checkout, the card gets its own git worktree in `.claude/worktrees/<KEY>` instead of stopping to ask. A later `/sam-task` run removes it once its MR is merged and nothing is left uncommitted.
+
 ## 📦 What's inside
 
 ```

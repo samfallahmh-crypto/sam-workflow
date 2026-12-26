@@ -13,9 +13,22 @@ Read the project skill (`.claude/skills/project/SKILL.md`) first. Its rules beat
 **One session per card.** This session (the orchestrator) does investigation and planning itself, and delegates the rest to
 subagents: implement → review → test → commit + Jira. It stays the only one talking to the user. Never suggest a new session for a phase.
 Models/effort per role: `~/.claude/sam-models.conf` (synced into each file's frontmatter at session start).
-Pass every subagent the card key and plan path; they don't see this conversation.
+Pass every subagent the card key, plan path and checkout path; they don't see this conversation.
 
 There are **three hard stops**, marked ⛔. At each one, end the turn and wait for an explicit yes.
+
+## 0. Clean up merged worktrees (every run, before anything else)
+
+For each worktree under `.claude/worktrees/` that has a `sam-owner` claim (`git -C <path> rev-parse --git-dir`), so sam-task made it.
+Remove it only when **all** of these hold:
+- its branch has a GitLab MR in state `merged` (look it up per the `gitlab` mode in phase 1, matching the source branch as in phase 8; git alone misses squash merges);
+- its `HEAD` is the MR's head commit (nothing was committed after what got merged);
+- `git -C <path> status --porcelain` is empty;
+- the claim's session is not alive (see "Checkout" in phase 3).
+
+Then `git worktree remove <path>`, never with `--force`. Keep the branch. Say in one line what you removed.
+If you can't check (no GitLab access, no MR, removal refused), keep it and name it with the reason. Never touch other worktrees.
+This doesn't hold up the card: after it, go on to the requested phase.
 
 ## 1. Investigate the card (browser or MCP)
 
@@ -43,7 +56,8 @@ There are **three hard stops**, marked ⛔. At each one, end the turn and wait f
 ## 3. Plan + branch ⛔
 
 - Work out the branch name from `git branch -a` / `git log` merge commits (for example `PROJ-1234_short-kebab-summary`). Never invent a new pattern.
-- Run `git status` first. If there is uncommitted work, stop and ask. Otherwise branch from the base branch in the project skill (default `develop`), after `git fetch` and a fast-forward.
+- Pick the checkout (below), then branch from the base branch in the project skill (default `develop`), after `git fetch`.
+  In place: fast-forward the base first. In a worktree: branch straight from `origin/<base>`.
 - Report briefly:
   - **Problem:** what the card means.
   - **Root cause:** include the evidence (Jira, attachment, code `file:line`).
@@ -52,10 +66,36 @@ There are **three hard stops**, marked ⛔. At each one, end the turn and wait f
   - **Risks / what other templates are affected.**
   - **Validation plan.**
   - **Unknowns:** what is unproven and how implementation will verify it.
-  - **The branch you created.**
-- Save the plan to `.claude/plans/<KEY>.md` (gitignored), detailed enough that a fresh session can run
+  - **The branch you created**, and the worktree path if you made one.
+- Save the plan to `.claude/plans/<KEY>.md` (gitignored; record the branch and checkout path in it), detailed enough that a fresh session can run
   `/sam-task <KEY> implement` without re-investigating. On resume, read that file first.
 - ⛔ Stop. Don't implement until the user approves the plan. Then continue in this same session.
+
+### Checkout: in place or worktree
+
+Before creating the branch, check whether the current checkout is free. It is **blocked** if any of these is true:
+- `git status --porcelain` shows uncommitted work that isn't this card's;
+- `$(git rev-parse --git-dir)/sam-owner` names another session that is still alive;
+- another live session with the same `cwd` has `"status":"busy"`.
+
+Live sessions are the `~/.claude/sessions/*.json` files whose `pid` is running; your own id is `$CLAUDE_CODE_SESSION_ID`.
+An idle session that holds no claim doesn't block.
+
+- **Free:** work in place and claim it: `echo "$CLAUDE_CODE_SESSION_ID <KEY>" > "$(git rev-parse --git-dir)/sam-owner"`.
+- **Blocked:** don't stop to ask, and never stash, commit or switch anything in that checkout. Make a worktree:
+  1. `git worktree add --no-track -b <branch> .claude/worktrees/<KEY> origin/<base>` (if this card's worktree already exists, reuse it).
+     If `git check-ignore .claude/worktrees` fails, add that path to `.git/info/exclude`.
+  2. Copy the gitignored env files (`.env*`, including per-app ones) from the main checkout, then install dependencies there.
+  3. Switch into it with `EnterWorktree` (`path`), then write the same claim.
+  4. Tell the user in one line that you're in a worktree, why, and its path.
+
+In a worktree:
+- The plan stays in the main checkout (`.claude/plans/<KEY>.md`); refer to it by absolute path.
+- Give every subagent the worktree path: all reads, edits, commands and git happen there.
+- The default dev port may be taken by the other session: run the app on a free port, and never stop a server you didn't start.
+- Don't remove the worktree when the card ends: review feedback may need it. It goes after the merge (phase 0).
+
+On resume (`/sam-task <KEY> <phase>`), go to the checkout recorded in the plan and claim it again.
 
 ## Session hygiene
 
